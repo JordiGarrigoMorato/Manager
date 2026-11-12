@@ -1,0 +1,159 @@
+import random
+
+from constantes import (MIN_PLANTILLA, MAX_PLANTILLA, FORMACIONES,
+                        RECUPERACION_DIARIA, NOMBRES, APELLIDOS)
+
+
+class Jugador:
+    def __init__(self, nombre, posicion, edad, nivel, valor):
+        self.nombre = nombre
+        self.posicion = posicion  # POR, DEF, MED, DEL
+        self.edad = edad
+        self.nivel = nivel        # de 1 a 100
+        self.valor = valor        # en euros
+        self.amarillas = 0        # amarillas acumuladas en la temporada
+        self.sancion = 0          # partidos de suspensión pendientes
+        self.energia = 100        # de 0 a 100
+
+    def nivel_efectivo(self):
+        # Con la energía al 100 % rinde su nivel completo; con 0 % rinde un 70 % de su nivel
+        return self.nivel * (0.7 + 0.3 * self.energia / 100)
+
+    def __str__(self):
+        texto = f"{self.nombre} ({self.posicion}) - Edad: {self.edad} - Nivel: {self.nivel} - Energía: {self.energia:.0f}% - Valor: {self.valor:,}€"
+        if self.amarillas > 0:
+            texto += f" - Amarillas: {self.amarillas}"
+        if self.sancion > 0:
+            texto += " - SANCIONADO"
+        return texto
+
+    def envejecer(self):
+        self.edad += 1
+        if self.edad <= 24:
+            cambio = random.randint(0, 5)    # los jóvenes mejoran
+        elif self.edad <= 29:
+            cambio = random.randint(-2, 2)   # en su mejor momento
+        else:
+            cambio = random.randint(-5, 0)   # los veteranos bajan
+        self.nivel = max(40, min(95, self.nivel + cambio))
+        self.valor = self.nivel * random.randint(15_000, 25_000)
+
+
+class Equipo:
+    def __init__(self, nombre, presupuesto):
+        self.nombre = nombre
+        self.presupuesto = presupuesto
+        self.plantilla = []
+        self.partidos = 0
+        self.puntos = 0
+        self.goles_favor = 0
+        self.goles_contra = 0
+        self.formacion = "4-4-2"
+        self.tactica = "equilibrada"
+        self.once_manual = []   # once elegido a mano (vacío = automático)
+
+    def fichar(self, jugador):
+        self.plantilla.append(jugador)
+
+    def mostrar_plantilla(self):
+        print(f"\n--- {self.nombre} (Presupuesto: {self.presupuesto:,}€) ---")
+        for jugador in self.plantilla:
+            print(jugador)
+
+    def registrar_resultado(self, goles_favor, goles_contra):
+        self.partidos += 1
+        self.goles_favor += goles_favor
+        self.goles_contra += goles_contra
+        if goles_favor > goles_contra:
+            self.puntos += 3
+        elif goles_favor == goles_contra:
+            self.puntos += 1
+
+    def comprar_jugador(self, jugador, mercado):
+        if jugador.valor > self.presupuesto:
+            print("No tienes presupuesto suficiente.")
+        elif len(self.plantilla) >= MAX_PLANTILLA:
+            print("Tu plantilla está llena.")
+        else:
+            self.presupuesto -= jugador.valor
+            self.plantilla.append(jugador)
+            mercado.remove(jugador)
+            print(f"Has fichado a {jugador.nombre} por {jugador.valor:,}€")
+
+    def vender_jugador(self, jugador, mercado):
+        if len(self.plantilla) <= MIN_PLANTILLA:
+            print(f"No puedes vender: necesitas al menos {MIN_PLANTILLA} jugadores.")
+        else:
+            self.plantilla.remove(jugador)
+            self.presupuesto += jugador.valor
+            mercado.append(jugador)
+            print(f"Has vendido a {jugador.nombre} por {jugador.valor:,}€")
+
+    def nueva_temporada(self):
+        # Reiniciamos las estadísticas de la liga
+        self.partidos = 0
+        self.puntos = 0
+        self.goles_favor = 0
+        self.goles_contra = 0
+        # Ingresos de la nueva temporada
+        self.presupuesto += random.randint(2_000_000, 5_000_000)
+        # Todos los jugadores cumplen un año; los más veteranos se retiran
+        retirados = []
+        for jugador in list(self.plantilla):
+            jugador.amarillas = 0
+            jugador.energia = 100
+            jugador.envejecer()
+            if jugador.edad >= 37:
+                retirados.append(jugador.nombre)
+                self.plantilla.remove(jugador)
+                self.plantilla.append(generar_jugador(jugador.posicion, 18, 21))
+        return retirados
+
+    def alineacion_titular(self):
+        titulares = []
+        for posicion, cantidad in FORMACIONES[self.formacion].items():
+            # Primero, los que tú has elegido (si siguen en el club y no están sancionados)
+            elegidos = [j for j in self.once_manual
+                        if j in self.plantilla and j.posicion == posicion and j.sancion == 0][:cantidad]
+            # Los huecos que queden se completan con los mejores disponibles de esa posición
+            candidatos = [j for j in self.plantilla
+                          if j.posicion == posicion and j.sancion == 0 and j not in elegidos]
+            candidatos.sort(key=lambda j: j.nivel_efectivo(), reverse=True)
+            titulares += elegidos + candidatos[:cantidad - len(elegidos)]
+        # Si falta gente en alguna posición, completamos con los mejores que queden
+        if len(titulares) < 11:
+            resto = [j for j in self.plantilla if j not in titulares and j.sancion == 0]
+            resto.sort(key=lambda j: j.nivel_efectivo(), reverse=True)
+            titulares += resto[:11 - len(titulares)]
+        return titulares
+
+    def recuperar_energia(self):
+        # Se llama una vez por cada día de descanso
+        for jugador in self.plantilla:
+            jugador.energia = min(100, jugador.energia + RECUPERACION_DIARIA)
+
+
+def generar_jugador(posicion, edad_min=18, edad_max=35):
+    nombre = f"{random.choice(NOMBRES)} {random.choice(APELLIDOS)}"
+    edad = random.randint(edad_min, edad_max)
+    nivel = random.randint(50, 80)
+    valor = nivel * random.randint(15_000, 25_000)
+    return Jugador(nombre, posicion, edad, nivel, valor)
+
+
+def generar_equipo(nombre):
+    equipo = Equipo(nombre, random.randint(2_000_000, 10_000_000))
+    estructura = ["POR"] * 2 + ["DEF"] * 6 + ["MED"] * 6 + ["DEL"] * 4
+    for posicion in estructura:
+        equipo.fichar(generar_jugador(posicion))
+    return equipo
+
+
+def generar_mercado(cantidad=12):
+    posiciones = ["POR", "DEF", "MED", "DEL"]
+    return [generar_jugador(random.choice(posiciones)) for _ in range(cantidad)]
+
+
+def calcular_fuerza(equipo):
+    titulares = equipo.alineacion_titular()
+    return sum(j.nivel_efectivo() for j in titulares) / 11
