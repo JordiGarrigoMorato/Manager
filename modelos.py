@@ -2,6 +2,21 @@ import random
 
 from constantes import (MIN_PLANTILLA, MAX_PLANTILLA, FORMACIONES,
                         RECUPERACION_DIARIA, NOMBRES, APELLIDOS)
+from plantillas_reales import ANIO_DATOS
+
+
+def valor_de_mercado(nivel, edad):
+    # Cuánto vale un jugador: crece muy deprisa con el nivel y los jóvenes valen más
+    valor = 200_000_000 * (nivel / 100) ** 6
+    if edad <= 21:
+        valor *= 1.5
+    elif edad <= 24:
+        valor *= 1.25
+    elif edad >= 33:
+        valor *= 0.5
+    elif edad >= 30:
+        valor *= 0.75
+    return int(round(valor, -4))   # redondeado a decenas de miles
 
 
 class Jugador:
@@ -36,7 +51,7 @@ class Jugador:
         else:
             cambio = random.randint(-5, 0)   # los veteranos bajan
         self.nivel = max(40, min(95, self.nivel + cambio))
-        self.valor = self.nivel * random.randint(15_000, 25_000)
+        self.valor = valor_de_mercado(self.nivel, self.edad)
 
 
 class Equipo:
@@ -96,7 +111,7 @@ class Equipo:
         self.goles_favor = 0
         self.goles_contra = 0
         # Ingresos de la nueva temporada
-        self.presupuesto += random.randint(2_000_000, 5_000_000)
+        self.presupuesto += random.randint(20_000_000, 60_000_000)
         # Todos los jugadores cumplen un año; los más veteranos se retiran
         retirados = []
         for jugador in list(self.plantilla):
@@ -137,15 +152,26 @@ def generar_jugador(posicion, edad_min=18, edad_max=35):
     nombre = f"{random.choice(NOMBRES)} {random.choice(APELLIDOS)}"
     edad = random.randint(edad_min, edad_max)
     nivel = random.randint(50, 80)
-    valor = nivel * random.randint(15_000, 25_000)
+    valor = valor_de_mercado(nivel, edad)
     return Jugador(nombre, posicion, edad, nivel, valor)
 
 
 def generar_equipo(nombre):
-    equipo = Equipo(nombre, random.randint(2_000_000, 10_000_000))
+    equipo = Equipo(nombre, random.randint(30_000_000, 100_000_000))
     estructura = ["POR"] * 2 + ["DEF"] * 6 + ["MED"] * 6 + ["DEL"] * 4
     for posicion in estructura:
         equipo.fichar(generar_jugador(posicion))
+    return equipo
+
+
+def generar_equipo_real(nombre, datos):
+    # Crea un equipo con jugadores reales a partir de plantillas_reales.py
+    equipo = Equipo(nombre, datos["presupuesto"])
+    equipo.formacion = datos.get("formacion", "4-4-2")
+    equipo.tactica = datos.get("tactica", "equilibrada")
+    for nombre_jugador, posicion, nacimiento, nivel in datos["jugadores"]:
+        edad = ANIO_DATOS - nacimiento
+        equipo.fichar(Jugador(nombre_jugador, posicion, edad, nivel, valor_de_mercado(nivel, edad)))
     return equipo
 
 
@@ -157,3 +183,16 @@ def generar_mercado(cantidad=12):
 def calcular_fuerza(equipo):
     titulares = equipo.alineacion_titular()
     return sum(j.nivel_efectivo() for j in titulares) / 11
+
+
+def fuerza_por_lineas(equipo):
+    # Nivel medio efectivo de cada línea del once: {"DEF": ..., "MED": ..., "DEL": ...}
+    titulares = equipo.alineacion_titular()
+    resultado = {}
+    for posicion in ["DEF", "MED", "DEL"]:
+        jugadores = [j for j in titulares if j.posicion == posicion]
+        if jugadores:
+            resultado[posicion] = sum(j.nivel_efectivo() for j in jugadores) / len(jugadores)
+        else:
+            resultado[posicion] = 0   # por ejemplo, en un 4-6-0 no hay delanteros
+    return resultado
