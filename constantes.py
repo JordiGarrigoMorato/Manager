@@ -1,5 +1,5 @@
 MIN_PLANTILLA = 16
-MAX_PLANTILLA = 25
+MAX_PLANTILLA = 30
 
 FORMACIONES = {
     "4-4-2":   {"POR": 1, "DEF": 4, "MED": 4, "DEL": 2},

@@ -1,7 +1,11 @@
+import os
+from tkinter import messagebox
+
 import customtkinter as ctk
 
 from constantes import MAX_PLANTILLA
-from juego import Juego
+from juego import (Juego, hay_partida_guardada, guardar_partida, cargar_partida,
+                   ARCHIVO_PARTIDA)
 from modelos import calcular_fuerza, fuerza_por_lineas
 from calendario import formatear_fecha
 from ventanas import (VentanaPlantilla, VentanaProximoPartido, VentanaCalendario,
@@ -52,6 +56,7 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.juego = Juego()
+        self.partida_lista = False   # no se guarda nada hasta que cargues o elijas club
         self.ventanas = {}   # clase de ventana -> ventana abierta (para no abrir dos iguales)
         self.title("Manager de Fútbol")
         self.geometry("1350x820")
@@ -102,15 +107,53 @@ class App(ctk.CTk):
         self.boton.grid(row=0, column=0, sticky="ew")
         ctk.CTkButton(barra, text="Salir", width=110, height=45, font=("Arial", 16, "bold"),
                       fg_color="#8b2e2e", hover_color="#a33a3a",
-                      command=self.destroy).grid(row=0, column=1, padx=(10, 0))
+                      command=self.salir).grid(row=0, column=1, padx=(10, 0))
 
         self.actualizar()
-        # Al arrancar, lo primero es elegir con qué club se juega
-        self.after(400, lambda: DialogoElegirClub(self, self.empezar_con_club))
+        self.protocol("WM_DELETE_WINDOW", self.salir)   # la X de la ventana también guarda
+        # Al arrancar: continuar la partida guardada o empezar una nueva
+        self.after(400, self.inicio)
+
+    # ---------- Guardar y cargar ----------
+
+    def inicio(self):
+        if hay_partida_guardada() and messagebox.askyesno(
+                "Partida guardada",
+                "¿Quieres continuar tu partida?\n\n"
+                "Si pulsas No, la partida nueva sustituirá a la guardada.", parent=self):
+            try:
+                self.juego = cargar_partida()
+            except Exception as error:
+                # Apartamos el archivo dañado para no machacarlo
+                os.replace(ARCHIVO_PARTIDA, ARCHIVO_PARTIDA + ".roto")
+                messagebox.showerror("No se pudo cargar", f"{error}", parent=self)
+            else:
+                self.partida_lista = True
+                self.actualizar()
+                return
+        DialogoElegirClub(self, self.empezar_con_club)
+
+    def guardar(self):
+        if not self.partida_lista:
+            return
+        try:
+            guardar_partida(self.juego)
+        except Exception as error:
+            messagebox.showerror("No se pudo guardar", f"{error}", parent=self)
+
+    def salir(self):
+        # A mitad de partido no se guarda: se queda la partida de justo antes de empezarlo
+        en_partido = any(isinstance(v, VentanaPartido) and not v.entregado
+                         for v in self.winfo_children())
+        if not en_partido:
+            self.guardar()
+        self.destroy()
 
     def empezar_con_club(self, equipo):
         self.juego.cambiar_club(equipo)
+        self.partida_lista = True
         self.actualizar()
+        self.guardar()
 
     # ---------- Abrir las ventanas grandes ----------
 
@@ -134,19 +177,23 @@ class App(ctk.CTk):
             partido = self.juego.partido_en_directo()
             if partido is not None:
                 # Hoy juega mi equipo: se ve el partido en directo y, al acabar, termina el día
+                self.guardar()
                 VentanaPartido(self, partido, self.terminar_partido)
             else:
                 self.juego.avanzar_dia()
                 self.actualizar()
+                self.guardar()
 
     def terminar_partido(self, partido):
         self.juego.avanzar_dia(partido)
         self.actualizar()
+        self.guardar()
 
     def terminar_temporada(self, nuevo_equipo):
         self.juego.cambiar_club(nuevo_equipo)
         self.juego.nueva_temporada()
         self.actualizar()
+        self.guardar()
 
     # ---------- Redibujar los textos con los datos actuales ----------
 

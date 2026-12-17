@@ -29,6 +29,7 @@ class Jugador:
         self.amarillas = 0        # amarillas acumuladas en la temporada
         self.sancion = 0          # partidos de suspensión pendientes
         self.energia = 100        # de 0 a 100
+        self.club = ""            # club de origen (vacío = libre)
 
     def nivel_efectivo(self):
         # Con la energía al 100 % rinde su nivel completo; con 0 % rinde un 70 % de su nivel

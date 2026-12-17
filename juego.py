@@ -1,3 +1,5 @@
+import os
+import pickle
 from datetime import date
 
 from modelos import generar_equipo_real, generar_mercado
@@ -6,6 +8,27 @@ from calendario import (generar_calendario, generar_dias, descripcion_proximo_di
                         formatear_fecha)
 from liga import ordenar_clasificacion
 from partido import Partido, simular_rapido
+
+# La partida se guarda en la misma carpeta que este archivo
+ARCHIVO_PARTIDA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "partida.sav")
+
+
+def hay_partida_guardada():
+    return os.path.exists(ARCHIVO_PARTIDA)
+
+
+def guardar_partida(juego):
+    # Primero se escribe en un archivo temporal: si algo falla a medias, la partida anterior sigue intacta
+    temporal = ARCHIVO_PARTIDA + ".tmp"
+    with open(temporal, "wb") as archivo:
+        pickle.dump(juego, archivo)
+    os.replace(temporal, ARCHIVO_PARTIDA)
+
+
+def cargar_partida():
+    # Ojo: no cargues nunca un partida.sav que te haya pasado otra persona (pickle puede ejecutar código)
+    with open(ARCHIVO_PARTIDA, "rb") as archivo:
+        return pickle.load(archivo)
 
 
 def jugar_jornada_rapida(jornada, partido_jugado=None):
@@ -142,7 +165,7 @@ class Juego:
                 for nombre in retirados:
                     sucesos.append(f"{nombre} se retira del fútbol. Entra un joven de la cantera.")
         self.temporada += 1
-        self.mercado = generar_mercado(anio=ANIO_DATOS + self.temporada - 1)
+        self.mercado = generar_mercado()
         self.preparar_temporada()
         sucesos.append(f"Comienza la temporada {self.temporada}.")
         self.apuntar_noticias(sucesos)
