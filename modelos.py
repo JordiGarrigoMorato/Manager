@@ -5,6 +5,20 @@ from constantes import (MIN_PLANTILLA, MAX_PLANTILLA, FORMACIONES,
 from plantillas_reales import ANIO_DATOS
 
 
+FACTOR_VENTA = 0.5   # si tú pones a un jugador a la venta, te pagan este porcentaje de su valor
+
+
+class Oferta:
+    # Una oferta que un club rival hace por uno de tus jugadores
+    def __init__(self, jugador, comprador, importe, maximo, caduca):
+        self.jugador = jugador
+        self.comprador = comprador   # el Equipo que ofrece
+        self.importe = importe       # lo que ofrece ahora
+        self.maximo = maximo         # hasta cuánto llegaría de verdad (no lo ves)
+        self.caduca = caduca         # número de día en el que la oferta se retira
+        self.contraofertada = False  # solo se puede negociar una vez
+
+
 def valor_de_mercado(nivel, edad):
     # Cuánto vale un jugador: crece muy deprisa con el nivel y los jóvenes valen más
     valor = 200_000_000 * (nivel / 100) ** 6
@@ -96,14 +110,18 @@ class Equipo:
             mercado.remove(jugador)
             print(f"Has fichado a {jugador.nombre} por {jugador.valor:,}€")
 
+    def precio_venta(self, jugador):
+        return int(jugador.valor * FACTOR_VENTA)
+
     def vender_jugador(self, jugador, mercado):
         if len(self.plantilla) <= MIN_PLANTILLA:
             print(f"No puedes vender: necesitas al menos {MIN_PLANTILLA} jugadores.")
         else:
             self.plantilla.remove(jugador)
-            self.presupuesto += jugador.valor
+            self.presupuesto += self.precio_venta(jugador)
+            jugador.club = self.nombre
             mercado.append(jugador)
-            print(f"Has vendido a {jugador.nombre} por {jugador.valor:,}€")
+            print(f"Has vendido a {jugador.nombre} por {self.precio_venta(jugador):,}€")
 
     def nueva_temporada(self):
         # Reiniciamos las estadísticas de la liga

@@ -19,6 +19,8 @@ MAX_ACCIONES = 5         # pases y conducciones que puedes hacer antes de que la
 PASO_MAX = 12.0          # lo máximo que avanzas conduciendo en una acción (metros)
 RADIO_DUELO = 3.0        # si un rival está más cerca que esto de tu camino, hay duelo
 RADIO_PASE = 4.0         # un rival a menos de esto de la línea de pase puede interceptar
+CALIDAD_CHUTE = 0.9      # sube este número para que entren más chutes
+CAIDA_DISTANCIA = 16.0   # súbelo para que se marque más desde lejos
 ARRASTRE_MAX = 20.0      # un arrastre de 20 m (o más) es un chute a máxima potencia
 
 
@@ -251,11 +253,12 @@ class Jugada:
         self.punto_final = (CAMPO_X - 0.5, y_real)
         if self.portero is not None:
             esquina = desvio / MEDIA_PORTERIA                    # 0 = al centro, 1 = pegado al palo
-            f_esquina = 1 - 0.65 * esquina
-            f_potencia = 1 - 0.5 * (potencia - 0.25) / 0.75
-            f_distancia = limitar(distancia / 18, 0.6, 1.3)
-            p_parada = limitar(probabilidad_exito(nivel_de(self.portero.jugador), nivel) * 1.1
-                               * f_esquina * f_potencia * f_distancia, 0.03, 0.9)
+            # Probabilidad de marcar un tiro a puerta: cae deprisa con la distancia
+            p_gol = (CALIDAD_CHUTE * math.exp(-distancia / CAIDA_DISTANCIA)
+                     * (nivel / nivel_de(self.portero.jugador)) ** 2    # tirador contra portero
+                     * (0.65 + 0.7 * esquina)                           # ajustar al palo ayuda
+                     * (0.8 + 0.4 * (potencia - 0.25) / 0.75))          # chutar fuerte ayuda
+            p_parada = 1 - limitar(p_gol, 0.02, 0.85)
             if random.random() < p_parada:
                 self.resultado = "parada"
                 self.texto_final = f"{inicio} dispara y {self.portero.apellido} se estira y la detiene."

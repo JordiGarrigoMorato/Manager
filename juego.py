@@ -1,13 +1,21 @@
 import os
 import pickle
+import random
 from datetime import date
 
-from modelos import generar_equipo_real, generar_mercado
+from modelos import generar_equipo_real, generar_mercado, Oferta
+from constantes import MIN_PLANTILLA, MAX_PLANTILLA
 from plantillas_reales import CLUBES_LALIGA, ANIO_DATOS
 from calendario import (generar_calendario, generar_dias, descripcion_proximo_dia,
                         formatear_fecha)
 from liga import ordenar_clasificacion
 from partido import Partido, simular_rapido
+
+PROBABILIDAD_FICHAJE_RIVAL = 0.05   # por club y jornada; súbela para un mercado más movido
+PROBABILIDAD_OFERTA = 0.03          # por club y jornada, de que te hagan una oferta
+MAX_OFERTAS = 3                     # ofertas pendientes a la vez
+DIAS_OFERTA = 8                     # días que tienes para responder
+LIMITE_POR_POSICION = {"POR": 3, "DEF": 9, "MED": 9, "DEL": 7}
 
 # La partida se guarda en la misma carpeta que este archivo
 ARCHIVO_PARTIDA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "partida.sav")
@@ -28,7 +36,18 @@ def guardar_partida(juego):
 def cargar_partida():
     # Ojo: no cargues nunca un partida.sav que te haya pasado otra persona (pickle puede ejecutar código)
     with open(ARCHIVO_PARTIDA, "rb") as archivo:
-        return pickle.load(archivo)
+        juego = pickle.load(archivo)
+    if not hasattr(juego, "ofertas_recibidas"):   # partidas guardadas antes de las ofertas
+        juego.ofertas_recibidas = []
+    if not hasattr(juego, "objetivo"):   # partidas guardadas antes de que existieran los objetivos
+        juego.objetivo = juego.calcular_objetivo()
+    return juego
+
+
+def fuerza_base(equipo):
+    # Nivel medio de los 11 mejores: no depende del cansancio ni de las sanciones
+    mejores = sorted((j.nivel for j in equipo.plantilla), reverse=True)[:11]
+    return sum(mejores) / len(mejores)
 
 
 def jugar_jornada_rapida(jornada, partido_jugado=None):
@@ -63,6 +82,56 @@ class Juego:
         self.dia_actual = 0
         self.jornada_actual = 0
         self.resultados = {}   # número de jornada -> resultados de esa jornada
+        self.objetivo = self.calcular_objetivo()
+        self.ofertas_recibidas = []
+
+    # ---------- La directiva ----------
+
+    def ranking_por_fuerza(self):
+        return sorted(self.liga, key=fuerza_base, reverse=True)
+
+    def calcular_objetivo(self):
+        # puesto = lo que vale tu plantilla comparada con las demás (1 = la mejor)
+        puesto = self.ranking_por_fuerza().index(self.mi_equipo) + 1
+        if puesto <= 4:
+            return puesto                # a los grandes no se les perdona nada
+        if puesto <= 6:
+            return puesto + 1            # un puesto de margen
+        return min(17, puesto + 2)       # al resto, dos puestos de margen
+
+    def texto_objetivo(self):
+        if self.objetivo == 1:
+            return "ganar la liga"
+        return f"quedar {self.objetivo}º o mejor"
+
+    def balance_temporada(self):
+        # Devuelve (puesto final, objetivo cumplido, despedido)
+        puesto = self.clasificacion().index(self.mi_equipo) + 1
+        cumplido = puesto <= self.objetivo
+        margen = 2 if self.objetivo <= 4 else 4   # los grandes tienen menos paciencia
+        despedido = puesto > min(self.objetivo + margen, 19)
+        return puesto, cumplido, despedido
+
+    def premio(self):
+        puesto, cumplido, _ = self.balance_temporada()
+        if not cumplido:
+            return 0
+        return 10_000_000 + 2_000_000 * (self.objetivo - puesto)
+
+    def ofertas(self):
+        # Clubes que te quieren para la temporada que viene (sin contar el tuyo)
+        puesto, cumplido, despedido = self.balance_temporada()
+        ranking = self.ranking_por_fuerza()
+        mio = ranking.index(self.mi_equipo)
+        mejores, peores = ranking[:mio], ranking[mio + 1:]
+        if despedido:
+            # Solo te llaman clubes más modestos (o los más flojos, si ya estabas en el último)
+            return peores[:3] or mejores[-3:]
+        if cumplido:
+            # Cuanto más superes el objetivo, más arriba llegan las ofertas
+            alcance = 3 + (self.objetivo - puesto)
+            return mejores[-alcance:] + peores[:2]
+        return peores[:3]
 
     def temporada_terminada(self):
         return self.dia_actual >= len(self.dias)
@@ -114,6 +183,161 @@ class Juego:
                 return Partido(local, visitante, self.mi_equipo)
         return None
 
+    def mercado_rival(self):
+        # Cada día de partido, algunos rivales sueltan un jugador (si tienen la plantilla llena)
+        # o fichan del mercado. Con la plantilla llena no pueden fichar: antes tienen que vender.
+        sucesos = []
+        for equipo in self.liga:
+            if equipo is self.mi_equipo or random.random() > PROBABILIDAD_FICHAJE_RIVAL:
+                continue
+            if len(equipo.plantilla) >= MAX_PLANTILLA:
+                sobrante = min(equipo.plantilla, key=lambda j: j.nivel)
+                equipo.plantilla.remove(sobrante)
+                sobrante.club = equipo.nombre
+                self.mercado.append(sobrante)
+                continue
+            base = fuerza_base(equipo)
+            candidatos = [j for j in self.mercado
+                          if j.valor <= equipo.presupuesto and j.nivel >= base - 2
+                          and self.hay_hueco(equipo, j.posicion)]
+            if candidatos:
+                elegido = max(candidatos, key=lambda j: j.nivel)
+                equipo.presupuesto -= elegido.valor
+                equipo.plantilla.append(elegido)
+                self.mercado.remove(elegido)
+                elegido.club = ""
+                if elegido.nivel >= 70:
+                    sucesos.append(f"💼 {equipo.nombre} ficha a {elegido.nombre} "
+                                   f"({elegido.posicion}, nivel {elegido.nivel}) por {elegido.valor:,}€.")
+        return sucesos
+
+    def hay_hueco(self, equipo, posicion):
+        # ¿Le sirve a ese club otro jugador de esa posición?
+        en_posicion = sum(1 for j in equipo.plantilla if j.posicion == posicion)
+        return len(equipo.plantilla) < MAX_PLANTILLA and en_posicion < LIMITE_POR_POSICION[posicion]
+
+    # ---------- Ofertas por tus jugadores ----------
+
+    def generar_ofertas(self):
+        sucesos = []
+        for equipo in self.liga:
+            if len(self.ofertas_recibidas) >= MAX_OFERTAS:
+                break
+            if (equipo is self.mi_equipo or random.random() > PROBABILIDAD_OFERTA
+                    or any(o.comprador is equipo for o in self.ofertas_recibidas)):
+                continue
+            base = fuerza_base(equipo)
+            candidatos = [j for j in self.mi_equipo.plantilla
+                          if j.nivel >= base - 1 and self.hay_hueco(equipo, j.posicion)
+                          and equipo.presupuesto >= j.valor * 0.85
+                          and not any(o.jugador is j for o in self.ofertas_recibidas)]
+            if not candidatos:
+                continue
+            jugador = random.choice(candidatos)
+            importe = min(int(round(jugador.valor * random.uniform(0.85, 1.05), -4)), equipo.presupuesto)
+            maximo = min(int(round(jugador.valor * random.uniform(1.1, 1.4), -4)), equipo.presupuesto)
+            oferta = Oferta(jugador, equipo, importe, max(importe, maximo),
+                            self.dia_actual + DIAS_OFERTA)
+            self.ofertas_recibidas.append(oferta)
+            sucesos.append(f"📩 {equipo.nombre} ofrece {importe:,}€ por {jugador.nombre}.")
+        return sucesos
+
+    def oferta_valida(self, oferta, precio):
+        # Devuelve None si el trato se puede cerrar, o el motivo por el que no
+        if oferta not in self.ofertas_recibidas or oferta.jugador not in self.mi_equipo.plantilla:
+            return "Esa oferta ya no está disponible."
+        if len(self.mi_equipo.plantilla) <= MIN_PLANTILLA:
+            return f"No puedes vender: necesitas al menos {MIN_PLANTILLA} jugadores."
+        if not self.hay_hueco(oferta.comprador, oferta.jugador.posicion):
+            return f"El {oferta.comprador.nombre} ya no tiene hueco para él."
+        if oferta.comprador.presupuesto < precio:
+            return f"El {oferta.comprador.nombre} ya no puede pagar eso."
+        return None
+
+    def cerrar_trato(self, oferta, precio):
+        # Pasa el jugador al comprador y el dinero a tu club; devuelve el texto de lo ocurrido
+        jugador, comprador, mio = oferta.jugador, oferta.comprador, self.mi_equipo
+        comprador.presupuesto -= precio
+        mio.presupuesto += precio
+        mio.plantilla.remove(jugador)
+        if jugador in mio.once_manual:
+            mio.once_manual.remove(jugador)
+        comprador.plantilla.append(jugador)
+        jugador.club = ""
+        self.ofertas_recibidas = [o for o in self.ofertas_recibidas if o.jugador is not jugador]
+        texto = f"Has vendido a {jugador.nombre} al {comprador.nombre} por {precio:,}€."
+        self.apuntar_noticias([texto])
+        return texto
+
+    def aceptar_oferta(self, oferta):
+        motivo = self.oferta_valida(oferta, oferta.importe)
+        if motivo:
+            self.limpiar_ofertas()
+            return motivo
+        return self.cerrar_trato(oferta, oferta.importe)
+
+    def rechazar_oferta(self, oferta):
+        if oferta in self.ofertas_recibidas:
+            self.ofertas_recibidas.remove(oferta)
+        return f"Has rechazado la oferta del {oferta.comprador.nombre} por {oferta.jugador.nombre}."
+
+    def contraofertar(self, oferta, importe):
+        # El club valora tu contraoferta. Devuelve un texto con su respuesta.
+        motivo = self.oferta_valida(oferta, oferta.importe)
+        if motivo:
+            self.limpiar_ofertas()
+            return motivo
+        if oferta.contraofertada:
+            return "Ya has negociado esta oferta: solo puedes aceptarla o rechazarla."
+        if importe <= oferta.importe:
+            return "Una contraoferta tiene que ser mayor que la oferta."
+        oferta.contraofertada = True
+        club = oferta.comprador
+        if importe <= oferta.maximo:
+            return "¡Aceptada! " + self.cerrar_trato(oferta, importe)
+        if importe <= oferta.maximo * 1.2:
+            oferta.importe = oferta.maximo
+            return (f"El {club.nombre} no llega a tanto. Su última oferta es de "
+                    f"{oferta.maximo:,}€: puedes aceptarla o rechazarla.")
+        self.ofertas_recibidas.remove(oferta)
+        return f"El {club.nombre} considera excesiva tu contraoferta y retira su oferta."
+
+    def limpiar_ofertas(self):
+        # Quita las ofertas caducadas o que ya no se pueden cerrar
+        self.ofertas_recibidas = [
+            o for o in self.ofertas_recibidas
+            if self.dia_actual < o.caduca and o.jugador in self.mi_equipo.plantilla
+            and self.hay_hueco(o.comprador, o.jugador.posicion)
+            and o.comprador.presupuesto >= o.importe]
+
+    # ---------- Venta directa por tu cuenta ----------
+
+    def club_comprador(self, jugador):
+        # El club al que le encaja el jugador (nivel parecido al de su plantilla) y puede pagarlo
+        precio = self.mi_equipo.precio_venta(jugador)
+        candidatos = [e for e in self.liga
+                      if e is not self.mi_equipo and e.presupuesto >= precio
+                      and self.hay_hueco(e, jugador.posicion)
+                      and abs(jugador.nivel - fuerza_base(e)) <= 6]
+        if not candidatos:
+            return None
+        return min(candidatos, key=lambda e: abs(jugador.nivel - fuerza_base(e)))
+
+    def vender_directo(self, jugador, club):
+        mio = self.mi_equipo
+        precio = mio.precio_venta(jugador)
+        club.presupuesto -= precio
+        mio.presupuesto += precio
+        mio.plantilla.remove(jugador)
+        if jugador in mio.once_manual:
+            mio.once_manual.remove(jugador)
+        club.plantilla.append(jugador)
+        jugador.club = ""
+        self.ofertas_recibidas = [o for o in self.ofertas_recibidas if o.jugador is not jugador]
+        texto = f"Has vendido a {jugador.nombre} al {club.nombre} por {precio:,}€."
+        self.apuntar_noticias([texto])
+        return texto
+
     def apuntar_noticias(self, sucesos):
         # Los sucesos nuevos van arriba y solo guardamos los 8 más recientes
         for texto in reversed(sucesos):
@@ -143,7 +367,13 @@ class Juego:
                 else:
                     otros.append(texto)
             sucesos.extend(propios + otros)
+            sucesos.extend(self.mercado_rival())
+            sucesos.extend(self.generar_ofertas())
         self.dia_actual += 1
+        caducadas = [o for o in self.ofertas_recibidas if self.dia_actual >= o.caduca]
+        for o in caducadas:
+            sucesos.append(f"La oferta del {o.comprador.nombre} por {o.jugador.nombre} ha caducado.")
+        self.limpiar_ofertas()
         if self.temporada_terminada():
             sucesos.append("¡La temporada ha terminado!")
         self.apuntar_noticias(sucesos)
@@ -155,7 +385,14 @@ class Juego:
             return
         self.mi_equipo.once_manual = []   # el club que dejas vuelve a elegir su once automáticamente
         self.mi_equipo = nuevo
+        self.objetivo = self.calcular_objetivo()
         self.apuntar_noticias([f"¡Ahora eres el entrenador del {nuevo.nombre}!"])
+
+    def terminar_temporada(self, nuevo):
+        # Cobra el premio, cambia de club si toca y empieza la temporada siguiente
+        self.mi_equipo.presupuesto += self.premio()
+        self.cambiar_club(nuevo)
+        return self.nueva_temporada()
 
     def nueva_temporada(self):
         sucesos = []

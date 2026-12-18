@@ -9,7 +9,7 @@ from juego import (Juego, hay_partida_guardada, guardar_partida, cargar_partida,
 from modelos import calcular_fuerza, fuerza_por_lineas
 from calendario import formatear_fecha
 from ventanas import (VentanaPlantilla, VentanaProximoPartido, VentanaCalendario,
-                      VentanaClasificacion, VentanaFuerzas, VentanaMercado,
+                      VentanaClasificacion, VentanaFuerzas, VentanaMercado, VentanaOfertas,
                       DialogoCambioClub, DialogoElegirClub)
 from ventana_partido import VentanaPartido
 
@@ -105,9 +105,13 @@ class App(ctk.CTk):
         self.boton = ctk.CTkButton(barra, text="Avanzar día ▶", height=45,
                                    font=("Arial", 16, "bold"), command=self.al_pulsar_boton)
         self.boton.grid(row=0, column=0, sticky="ew")
+        self.boton_ofertas = ctk.CTkButton(
+            barra, text="Ofertas (0)", width=150, height=45, font=("Arial", 16, "bold"),
+            fg_color="#2f6b3c", hover_color="#3b8a4d", command=lambda: self.abrir(VentanaOfertas))
+        self.boton_ofertas.grid(row=0, column=1, padx=(10, 0))
         ctk.CTkButton(barra, text="Salir", width=110, height=45, font=("Arial", 16, "bold"),
                       fg_color="#8b2e2e", hover_color="#a33a3a",
-                      command=self.salir).grid(row=0, column=1, padx=(10, 0))
+                      command=self.salir).grid(row=0, column=2, padx=(10, 0))
 
         self.actualizar()
         self.protocol("WM_DELETE_WINDOW", self.salir)   # la X de la ventana también guarda
@@ -190,8 +194,7 @@ class App(ctk.CTk):
         self.guardar()
 
     def terminar_temporada(self, nuevo_equipo):
-        self.juego.cambiar_club(nuevo_equipo)
-        self.juego.nueva_temporada()
+        self.juego.terminar_temporada(nuevo_equipo)
         self.actualizar()
         self.guardar()
 
@@ -201,7 +204,9 @@ class App(ctk.CTk):
         j = self.juego
         self.cabecera.configure(
             text=f"{j.mi_equipo.nombre} · Temporada {j.temporada} "
-                 f"(jornada {j.jornada_actual}/{len(j.calendario)})")
+                 f"(jornada {j.jornada_actual}/{len(j.calendario)}) · "
+                 f"Objetivo: {j.texto_objetivo()}")
+        self.boton_ofertas.configure(text=f"Ofertas ({len(j.ofertas_recibidas)})")
         self.txt_partido.configure(text=self.texto_proximo_partido())
         self.txt_equipo.configure(text=self.texto_mi_equipo())
         self.txt_mercado.configure(text=self.texto_mercado())

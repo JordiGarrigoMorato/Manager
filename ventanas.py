@@ -1,3 +1,5 @@
+from tkinter import messagebox
+
 import customtkinter as ctk
 
 from constantes import FORMACIONES, TACTICAS, MIN_PLANTILLA, MAX_PLANTILLA
@@ -316,7 +318,8 @@ class VentanaMercado(VentanaBase):
 
         for jugador in sorted(equipo.plantilla, key=lambda j: (ORDEN[j.posicion], -j.nivel)):
             self.fila(self.lista_plantilla, jugador, "Vender",
-                      lambda j=jugador: self.vender(j))
+                      lambda j=jugador: self.vender(j),
+                      f"venta directa {equipo.precio_venta(jugador):,}€")
 
     def fila(self, padre, jugador, texto_boton, comando, detalle=""):
         fila = ctk.CTkFrame(padre, fg_color=COLOR_FILA)
@@ -346,10 +349,95 @@ class VentanaMercado(VentanaBase):
         equipo = self.juego.mi_equipo
         if len(equipo.plantilla) <= MIN_PLANTILLA:
             self.mensaje.configure(text=f"No puedes vender: necesitas al menos {MIN_PLANTILLA} jugadores.")
-        else:
-            equipo.vender_jugador(jugador, self.juego.mercado)
-            self.mensaje.configure(text=f"Has vendido a {jugador.nombre} por {jugador.valor:,}€.")
+            return
+        club = self.juego.club_comprador(jugador)
+        if club is None:
+            self.mensaje.configure(text=f"Ningún club quiere a {jugador.nombre} ahora mismo.")
+            return
+        precio = equipo.precio_venta(jugador)
+        if messagebox.askyesno(
+                "Venta directa",
+                f"El {club.nombre} paga {precio:,}€ por {jugador.nombre}, la mitad de su valor.\n\n"
+                "Si prefieres más dinero, espera a que llegue una oferta. ¿Vender ahora?", parent=self):
+            texto = self.juego.vender_directo(jugador, club)
+            self.mensaje.configure(text=texto)
             self.after(150, self.app.actualizar)
+
+
+# ======================================================================
+#  OFERTAS RECIBIDAS POR TUS JUGADORES
+# ======================================================================
+
+class VentanaOfertas(VentanaBase):
+    def __init__(self, app):
+        super().__init__(app, "Ofertas recibidas", "980x480")
+        self.cabecera = ctk.CTkLabel(self, text="", font=("Arial", 16, "bold"), anchor="w")
+        self.cabecera.pack(fill="x", padx=15, pady=(12, 2))
+        ctk.CTkLabel(self, anchor="w", text_color=COLOR_APAGADO,
+                     text="Puedes aceptar, rechazar o pedir más con una contraoferta (solo una vez por oferta)."
+                     ).pack(fill="x", padx=15)
+        self.lista = ctk.CTkScrollableFrame(self)
+        self.lista.pack(fill="both", expand=True, padx=15, pady=8)
+        self.mensaje = ctk.CTkLabel(self, text="", anchor="w", wraplength=940, justify="left")
+        self.mensaje.pack(fill="x", padx=15, pady=(0, 12))
+        self.refrescar()
+
+    def refrescar(self):
+        juego = self.juego
+        self.cabecera.configure(
+            text=f"{juego.mi_equipo.nombre} · Presupuesto: {juego.mi_equipo.presupuesto:,}€ · "
+                 f"Plantilla: {len(juego.mi_equipo.plantilla)}/{MAX_PLANTILLA} (mínimo {MIN_PLANTILLA})")
+        for widget in self.lista.winfo_children():
+            widget.destroy()
+        if not juego.ofertas_recibidas:
+            ctk.CTkLabel(self.lista, text="(no tienes ofertas ahora mismo)",
+                         text_color=COLOR_APAGADO).pack(anchor="w")
+        for oferta in juego.ofertas_recibidas:
+            self.fila(oferta)
+
+    def fila(self, oferta):
+        jugador = oferta.jugador
+        dias = max(0, oferta.caduca - self.juego.dia_actual)
+        fila = ctk.CTkFrame(self.lista, fg_color=COLOR_FILA)
+        fila.pack(fill="x", pady=3)
+        fila.grid_columnconfigure(0, weight=1)
+        etiqueta = " · OFERTA FINAL" if oferta.contraofertada else ""
+        texto = (f"{jugador.posicion} {jugador.nombre} N{jugador.nivel} {jugador.edad}a "
+                 f"(valor {jugador.valor:,}€)\n"
+                 f"{oferta.comprador.nombre} ofrece {oferta.importe:,}€ · caduca en {dias} días{etiqueta}")
+        ctk.CTkLabel(fila, text=texto, font=("Consolas", 12), anchor="w",
+                     justify="left").grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        ctk.CTkButton(fila, text="Aceptar", width=80, fg_color=COLOR_VALIDO,
+                      command=lambda o=oferta: self.aceptar(o)).grid(row=0, column=1, padx=4)
+        if not oferta.contraofertada:
+            ctk.CTkButton(fila, text="Contraoferta", width=100,
+                          command=lambda o=oferta: self.contraofertar(o)).grid(row=0, column=2, padx=4)
+        ctk.CTkButton(fila, text="Rechazar", width=80, fg_color="#8b2e2e", hover_color="#a33a3a",
+                      command=lambda o=oferta: self.rechazar(o)).grid(row=0, column=3, padx=(4, 8))
+
+    def aceptar(self, oferta):
+        self.mensaje.configure(text=self.juego.aceptar_oferta(oferta))
+        self.app.actualizar()
+
+    def rechazar(self, oferta):
+        self.mensaje.configure(text=self.juego.rechazar_oferta(oferta))
+        self.app.actualizar()
+
+    def contraofertar(self, oferta):
+        dialogo = ctk.CTkInputDialog(
+            title="Contraoferta",
+            text=f"¿Cuántos millones de € pides por {oferta.jugador.nombre}?\n"
+                 f"(ahora ofrecen {oferta.importe / 1_000_000:.2f})")
+        respuesta = dialogo.get_input()
+        if not respuesta:
+            return
+        try:
+            importe = int(round(float(respuesta.replace(",", ".")) * 1_000_000))
+        except ValueError:
+            self.mensaje.configure(text="Escribe un número, por ejemplo 12.5")
+            return
+        self.mensaje.configure(text=self.juego.contraofertar(oferta, importe))
+        self.app.actualizar()
 
 
 # ======================================================================
@@ -452,18 +540,27 @@ class DialogoCambioClub(ctk.CTkToplevel):
         self.title("Fin de temporada")
         self.geometry("600x620")
 
-        ctk.CTkLabel(self, text="OFERTAS DE OTROS CLUBES",
-                     font=("Arial", 18, "bold")).pack(pady=(18, 4))
-        ctk.CTkLabel(self, text=f"Ahora entrenas al {juego.mi_equipo.nombre}. "
-                                f"¿Quieres cambiar de club?").pack(pady=(0, 8))
-        ctk.CTkButton(self, height=40, fg_color="#3a4a7a", hover_color="#4a5c92",
-                      text=f"Quedarme en el {juego.mi_equipo.nombre}",
-                      command=lambda: self.elegir(juego.mi_equipo)).pack(fill="x", padx=25, pady=(4, 8))
+        puesto, cumplido, despedido = juego.balance_temporada()
+        if despedido:
+            titulo = "ESTÁS DESPEDIDO"
+        elif cumplido:
+            titulo = "OBJETIVO CUMPLIDO"
+        else:
+            titulo = "OBJETIVO NO CUMPLIDO"
+        ctk.CTkLabel(self, text=titulo, font=("Arial", 18, "bold")).pack(pady=(18, 4))
+        resumen = (f"Has quedado {puesto}º con el {juego.mi_equipo.nombre}. "
+                   f"La directiva pedía {juego.texto_objetivo()}.")
+        if cumplido:
+            resumen += f"\nSi te quedas, recibes {juego.premio():,}€ extra."
+        ctk.CTkLabel(self, text=resumen, wraplength=560).pack(pady=(0, 8))
+        if not despedido:
+            ctk.CTkButton(self, height=40, fg_color="#3a4a7a", hover_color="#4a5c92",
+                          text=f"Quedarme en el {juego.mi_equipo.nombre}",
+                          command=lambda: self.elegir(juego.mi_equipo)).pack(fill="x", padx=25, pady=(4, 8))
+        ctk.CTkLabel(self, text="Ofertas", font=("Arial", 14, "bold")).pack()
         lista = ctk.CTkScrollableFrame(self)
         lista.pack(fill="both", expand=True, padx=20, pady=(0, 18))
-        for equipo in juego.liga:
-            if equipo is juego.mi_equipo:
-                continue
+        for equipo in juego.ofertas():
             ctk.CTkButton(
                 lista, height=40, anchor="w",
                 text=f"{equipo.nombre}  ·  fuerza {calcular_fuerza(equipo):.1f}  ·  "
