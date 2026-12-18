@@ -5,6 +5,14 @@ from constantes import (MIN_PLANTILLA, MAX_PLANTILLA, FORMACIONES,
 from plantillas_reales import ANIO_DATOS
 
 
+def formatear_dinero(cantidad):
+    # 78.650.000 -> "78,65M"   780.000 -> "780.000 €"
+    if cantidad >= 1_000_000:
+        millones = f"{cantidad / 1_000_000:.2f}".rstrip("0").rstrip(".")
+        return millones.replace(".", ",") + "M"
+    return f"{cantidad:,}".replace(",", ".") + " €"
+
+
 FACTOR_VENTA = 0.5   # si tú pones a un jugador a la venta, te pagan este porcentaje de su valor
 
 

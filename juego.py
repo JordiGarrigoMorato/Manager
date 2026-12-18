@@ -3,7 +3,7 @@ import pickle
 import random
 from datetime import date
 
-from modelos import generar_equipo_real, generar_mercado, Oferta
+from modelos import generar_equipo_real, generar_mercado, Oferta, formatear_dinero as dinero
 from constantes import MIN_PLANTILLA, MAX_PLANTILLA
 from plantillas_reales import CLUBES_LALIGA, ANIO_DATOS
 from calendario import (generar_calendario, generar_dias, descripcion_proximo_dia,
@@ -12,9 +12,15 @@ from liga import ordenar_clasificacion
 from partido import Partido, simular_rapido
 
 PROBABILIDAD_FICHAJE_RIVAL = 0.05   # por club y jornada; súbela para un mercado más movido
-PROBABILIDAD_OFERTA = 0.03          # por club y jornada, de que te hagan una oferta
+# Periodos de fichajes: (nombre, jornada en la que abre, jornada en la que cierra)
+# Abre cuando ya se han jugado "abre" jornadas y cierra cuando se han jugado "cierra".
+VENTANAS_MERCADO = (("verano", 0, 5), ("invierno", 19, 23))
+PROBABILIDAD_OFERTA_ABIERTO = 0.02   # por club y día con el mercado abierto
+PROBABILIDAD_OFERTA_CERRADO = 0.0004  # por club y día con el mercado cerrado (casi nunca)
 MAX_OFERTAS = 3                     # ofertas pendientes a la vez
 DIAS_OFERTA = 8                     # días que tienes para responder
+DIAS_AVISO_OFERTA = 2               # con estos días o menos, salta el punto rojo
+DIAS_MINIMOS_OFERTA = 4             # no llegan ofertas nuevas si el mercado cierra en menos días
 LIMITE_POR_POSICION = {"POR": 3, "DEF": 9, "MED": 9, "DEL": 7}
 
 # La partida se guarda en la misma carpeta que este archivo
@@ -208,7 +214,7 @@ class Juego:
                 elegido.club = ""
                 if elegido.nivel >= 70:
                     sucesos.append(f"💼 {equipo.nombre} ficha a {elegido.nombre} "
-                                   f"({elegido.posicion}, nivel {elegido.nivel}) por {elegido.valor:,}€.")
+                                   f"({elegido.posicion}, nivel {elegido.nivel}) por {dinero(elegido.valor)}.")
         return sucesos
 
     def hay_hueco(self, equipo, posicion):
@@ -218,12 +224,45 @@ class Juego:
 
     # ---------- Ofertas por tus jugadores ----------
 
+    def ventana_abierta(self):
+        # Devuelve (nombre, jornada de cierre) si el mercado está abierto, o None
+        for nombre, abre, cierra in VENTANAS_MERCADO:
+            if abre <= self.jornada_actual < cierra:
+                return nombre, cierra
+        return None
+
+    def dia_de_cierre(self, cierra):
+        # Número del primer día (a partir de mañana) en que ya se han jugado "cierra" jornadas
+        jugadas = sum(1 for _, jornada in self.dias[:self.dia_actual + 1] if jornada is not None)
+        for dia in range(self.dia_actual + 1, len(self.dias)):
+            if jugadas >= cierra:
+                return dia
+            if self.dias[dia][1] is not None:
+                jugadas += 1
+        return len(self.dias)
+
+    def texto_ventana_mercado(self):
+        abierta = self.ventana_abierta()
+        if abierta:
+            return f"Mercado de {abierta[0]} ABIERTO (hasta la jornada {abierta[1]})"
+        for nombre, abre, _ in VENTANAS_MERCADO:
+            if abre > self.jornada_actual:
+                return f"Mercado cerrado · el de {nombre} abre en la jornada {abre + 1}"
+        return "Mercado cerrado hasta la próxima temporada"
+
     def generar_ofertas(self):
         sucesos = []
+        abierta = self.ventana_abierta()
+        probabilidad = PROBABILIDAD_OFERTA_ABIERTO if abierta else PROBABILIDAD_OFERTA_CERRADO
+        caduca = self.dia_actual + DIAS_OFERTA
+        if abierta:   # una oferta del periodo de fichajes no puede durar más que el periodo
+            caduca = min(caduca, self.dia_de_cierre(abierta[1]))
+            if caduca - self.dia_actual < DIAS_MINIMOS_OFERTA:
+                return sucesos   # quedan muy pocos días: no llegan ofertas que se apagarían enseguida
         for equipo in self.liga:
             if len(self.ofertas_recibidas) >= MAX_OFERTAS:
                 break
-            if (equipo is self.mi_equipo or random.random() > PROBABILIDAD_OFERTA
+            if (equipo is self.mi_equipo or random.random() > probabilidad
                     or any(o.comprador is equipo for o in self.ofertas_recibidas)):
                 continue
             base = fuerza_base(equipo)
@@ -236,10 +275,9 @@ class Juego:
             jugador = random.choice(candidatos)
             importe = min(int(round(jugador.valor * random.uniform(0.85, 1.05), -4)), equipo.presupuesto)
             maximo = min(int(round(jugador.valor * random.uniform(1.1, 1.4), -4)), equipo.presupuesto)
-            oferta = Oferta(jugador, equipo, importe, max(importe, maximo),
-                            self.dia_actual + DIAS_OFERTA)
+            oferta = Oferta(jugador, equipo, importe, max(importe, maximo), caduca)
             self.ofertas_recibidas.append(oferta)
-            sucesos.append(f"📩 {equipo.nombre} ofrece {importe:,}€ por {jugador.nombre}.")
+            sucesos.append(f"📩 {equipo.nombre} ofrece {dinero(importe)} por {jugador.nombre}.")
         return sucesos
 
     def oferta_valida(self, oferta, precio):
@@ -265,7 +303,7 @@ class Juego:
         comprador.plantilla.append(jugador)
         jugador.club = ""
         self.ofertas_recibidas = [o for o in self.ofertas_recibidas if o.jugador is not jugador]
-        texto = f"Has vendido a {jugador.nombre} al {comprador.nombre} por {precio:,}€."
+        texto = f"Has vendido a {jugador.nombre} al {comprador.nombre} por {dinero(precio)}."
         self.apuntar_noticias([texto])
         return texto
 
@@ -298,17 +336,32 @@ class Juego:
         if importe <= oferta.maximo * 1.2:
             oferta.importe = oferta.maximo
             return (f"El {club.nombre} no llega a tanto. Su última oferta es de "
-                    f"{oferta.maximo:,}€: puedes aceptarla o rechazarla.")
+                    f"{dinero(oferta.maximo)}: puedes aceptarla o rechazarla.")
         self.ofertas_recibidas.remove(oferta)
         return f"El {club.nombre} considera excesiva tu contraoferta y retira su oferta."
 
     def limpiar_ofertas(self):
-        # Quita las ofertas caducadas o que ya no se pueden cerrar
-        self.ofertas_recibidas = [
-            o for o in self.ofertas_recibidas
-            if self.dia_actual < o.caduca and o.jugador in self.mi_equipo.plantilla
-            and self.hay_hueco(o.comprador, o.jugador.posicion)
-            and o.comprador.presupuesto >= o.importe]
+        # Quita las ofertas caducadas o que ya no se pueden cerrar y devuelve el aviso de cada una
+        avisos, vigentes = [], []
+        for o in self.ofertas_recibidas:
+            if self.dia_actual >= o.caduca:
+                avisos.append(f"La oferta del {o.comprador.nombre} por {o.jugador.nombre} ha caducado.")
+            elif (o.jugador not in self.mi_equipo.plantilla
+                  or not self.hay_hueco(o.comprador, o.jugador.posicion)
+                  or o.comprador.presupuesto < o.importe):
+                avisos.append(f"El {o.comprador.nombre} ha retirado su oferta por {o.jugador.nombre}.")
+            else:
+                vigentes.append(o)
+        self.ofertas_recibidas = vigentes
+        return avisos
+
+    def fecha_limite(self, oferta):
+        # Último día en que puedes responder a la oferta
+        return self.dias[min(oferta.caduca - 1, len(self.dias) - 1)][0]
+
+    def oferta_a_punto_de_acabar(self):
+        # ¿Hay alguna oferta a la que le queden dos días o menos?
+        return any(o.caduca - self.dia_actual <= DIAS_AVISO_OFERTA for o in self.ofertas_recibidas)
 
     # ---------- Venta directa por tu cuenta ----------
 
@@ -334,7 +387,7 @@ class Juego:
         club.plantilla.append(jugador)
         jugador.club = ""
         self.ofertas_recibidas = [o for o in self.ofertas_recibidas if o.jugador is not jugador]
-        texto = f"Has vendido a {jugador.nombre} al {club.nombre} por {precio:,}€."
+        texto = f"Has vendido a {jugador.nombre} al {club.nombre} por {dinero(precio)}."
         self.apuntar_noticias([texto])
         return texto
 
@@ -368,12 +421,9 @@ class Juego:
                     otros.append(texto)
             sucesos.extend(propios + otros)
             sucesos.extend(self.mercado_rival())
-            sucesos.extend(self.generar_ofertas())
+        sucesos.extend(self.generar_ofertas())
         self.dia_actual += 1
-        caducadas = [o for o in self.ofertas_recibidas if self.dia_actual >= o.caduca]
-        for o in caducadas:
-            sucesos.append(f"La oferta del {o.comprador.nombre} por {o.jugador.nombre} ha caducado.")
-        self.limpiar_ofertas()
+        sucesos.extend(self.limpiar_ofertas())
         if self.temporada_terminada():
             sucesos.append("¡La temporada ha terminado!")
         self.apuntar_noticias(sucesos)

@@ -3,7 +3,8 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 from constantes import FORMACIONES, TACTICAS, MIN_PLANTILLA, MAX_PLANTILLA
-from modelos import calcular_fuerza, fuerza_por_lineas
+from modelos import calcular_fuerza, fuerza_por_lineas, formatear_dinero as dinero
+from juego import DIAS_AVISO_OFERTA
 from calendario import formatear_fecha
 
 ORDEN = {"POR": 0, "DEF": 1, "MED": 2, "DEL": 3}
@@ -319,7 +320,7 @@ class VentanaMercado(VentanaBase):
         for jugador in sorted(equipo.plantilla, key=lambda j: (ORDEN[j.posicion], -j.nivel)):
             self.fila(self.lista_plantilla, jugador, "Vender",
                       lambda j=jugador: self.vender(j),
-                      f"venta directa {equipo.precio_venta(jugador):,}€")
+                      f"venta directa {dinero(equipo.precio_venta(jugador))}")
 
     def fila(self, padre, jugador, texto_boton, comando, detalle=""):
         fila = ctk.CTkFrame(padre, fg_color=COLOR_FILA)
@@ -357,7 +358,7 @@ class VentanaMercado(VentanaBase):
         precio = equipo.precio_venta(jugador)
         if messagebox.askyesno(
                 "Venta directa",
-                f"El {club.nombre} paga {precio:,}€ por {jugador.nombre}, la mitad de su valor.\n\n"
+                f"El {club.nombre} paga {dinero(precio)} por {jugador.nombre}, la mitad de su valor.\n\n"
                 "Si prefieres más dinero, espera a que llegue una oferta. ¿Vender ahora?", parent=self):
             texto = self.juego.vender_directo(jugador, club)
             self.mensaje.configure(text=texto)
@@ -376,6 +377,8 @@ class VentanaOfertas(VentanaBase):
         ctk.CTkLabel(self, anchor="w", text_color=COLOR_APAGADO,
                      text="Puedes aceptar, rechazar o pedir más con una contraoferta (solo una vez por oferta)."
                      ).pack(fill="x", padx=15)
+        self.estado = ctk.CTkLabel(self, text="", anchor="w", font=("Arial", 13, "bold"))
+        self.estado.pack(fill="x", padx=15, pady=(4, 0))
         self.lista = ctk.CTkScrollableFrame(self)
         self.lista.pack(fill="both", expand=True, padx=15, pady=8)
         self.mensaje = ctk.CTkLabel(self, text="", anchor="w", wraplength=940, justify="left")
@@ -385,8 +388,9 @@ class VentanaOfertas(VentanaBase):
     def refrescar(self):
         juego = self.juego
         self.cabecera.configure(
-            text=f"{juego.mi_equipo.nombre} · Presupuesto: {juego.mi_equipo.presupuesto:,}€ · "
+            text=f"{juego.mi_equipo.nombre} · Presupuesto: {dinero(juego.mi_equipo.presupuesto)} · "
                  f"Plantilla: {len(juego.mi_equipo.plantilla)}/{MAX_PLANTILLA} (mínimo {MIN_PLANTILLA})")
+        self.estado.configure(text=juego.texto_ventana_mercado())
         for widget in self.lista.winfo_children():
             widget.destroy()
         if not juego.ofertas_recibidas:
@@ -403,10 +407,14 @@ class VentanaOfertas(VentanaBase):
         fila.grid_columnconfigure(0, weight=1)
         etiqueta = " · OFERTA FINAL" if oferta.contraofertada else ""
         texto = (f"{jugador.posicion} {jugador.nombre} N{jugador.nivel} {jugador.edad}a "
-                 f"(valor {jugador.valor:,}€)\n"
-                 f"{oferta.comprador.nombre} ofrece {oferta.importe:,}€ · caduca en {dias} días{etiqueta}")
-        ctk.CTkLabel(fila, text=texto, font=("Consolas", 12), anchor="w",
-                     justify="left").grid(row=0, column=0, sticky="w", padx=8, pady=6)
+                 f"(valor {dinero(jugador.valor)})\n"
+                 f"{oferta.comprador.nombre} ofrece {dinero(oferta.importe)}{etiqueta}\n"
+                 f"Fecha límite: {formatear_fecha(self.juego.fecha_limite(oferta))} "
+                 f"({'queda 1 día' if dias == 1 else f'quedan {dias} días'})")
+        urgente = dias <= DIAS_AVISO_OFERTA
+        ctk.CTkLabel(fila, text=texto, font=("Consolas", 12), anchor="w", justify="left",
+                     text_color="#ff6b6b" if urgente else None
+                     ).grid(row=0, column=0, sticky="w", padx=8, pady=6)
         ctk.CTkButton(fila, text="Aceptar", width=80, fg_color=COLOR_VALIDO,
                       command=lambda o=oferta: self.aceptar(o)).grid(row=0, column=1, padx=4)
         if not oferta.contraofertada:
@@ -424,20 +432,92 @@ class VentanaOfertas(VentanaBase):
         self.app.actualizar()
 
     def contraofertar(self, oferta):
-        dialogo = ctk.CTkInputDialog(
-            title="Contraoferta",
-            text=f"¿Cuántos millones de € pides por {oferta.jugador.nombre}?\n"
-                 f"(ahora ofrecen {oferta.importe / 1_000_000:.2f})")
-        respuesta = dialogo.get_input()
-        if not respuesta:
-            return
-        try:
-            importe = int(round(float(respuesta.replace(",", ".")) * 1_000_000))
-        except ValueError:
-            self.mensaje.configure(text="Escribe un número, por ejemplo 12.5")
-            return
+        DialogoContraoferta(self, oferta, lambda importe: self.enviar_contraoferta(oferta, importe))
+
+    def enviar_contraoferta(self, oferta, importe):
         self.mensaje.configure(text=self.juego.contraofertar(oferta, importe))
         self.app.actualizar()
+
+
+class DialogoContraoferta(ctk.CTkToplevel):
+    # Eliges el precio con dos flechas: de 1M en 1M, o de 50.000 € en 50.000 € si la oferta es menor de 1M
+    def __init__(self, ventana, oferta, al_enviar):
+        super().__init__(ventana)
+        self.al_enviar = al_enviar
+        self.title("Contraoferta")
+        self.geometry("460x330")
+        self.paso = 1_000_000 if oferta.importe >= 1_000_000 else 50_000
+        self.minimo = oferta.importe + self.paso
+        self.tope = oferta.importe * 3
+        self.importe = self.minimo
+
+        ctk.CTkLabel(self, text=f"{oferta.jugador.nombre} ({oferta.jugador.posicion}, nivel {oferta.jugador.nivel})",
+                     font=("Arial", 16, "bold")).pack(pady=(18, 2))
+        ctk.CTkLabel(self, text=f"{oferta.comprador.nombre} ofrece {dinero(oferta.importe)}\n"
+                                f"Su valor de mercado es {dinero(oferta.jugador.valor)}").pack()
+        ctk.CTkLabel(self, text="Tu contraoferta", text_color=COLOR_APAGADO).pack(pady=(14, 0))
+        self.etiqueta = ctk.CTkLabel(self, text="", font=("Arial", 28, "bold"))
+        self.etiqueta.pack()
+        flechas = ctk.CTkFrame(self, fg_color="transparent")
+        flechas.pack(pady=6)
+        # Con jugadores de más de 50M hay también flechas dobles, que mueven 5M de golpe
+        self.paso_doble = 5_000_000 if oferta.jugador.valor > 50_000_000 else None
+        columna = 0
+        self.flechas_abajo, self.flechas_arriba = [], []
+        if self.paso_doble:
+            boton = ctk.CTkButton(flechas, text="▼▼", width=70, height=40, font=("Arial", 18),
+                                  command=lambda: self.mover(-self.paso_doble))
+            boton.grid(row=0, column=columna, padx=6)
+            self.flechas_abajo.append(boton)
+            columna += 1
+        boton = ctk.CTkButton(flechas, text="▼", width=70, height=40, font=("Arial", 18),
+                              command=lambda: self.mover(-self.paso))
+        boton.grid(row=0, column=columna, padx=6)
+        self.flechas_abajo.append(boton)
+        boton = ctk.CTkButton(flechas, text="▲", width=70, height=40, font=("Arial", 18),
+                              command=lambda: self.mover(self.paso))
+        boton.grid(row=0, column=columna + 1, padx=6)
+        self.flechas_arriba.append(boton)
+        if self.paso_doble:
+            boton = ctk.CTkButton(flechas, text="▲▲", width=70, height=40, font=("Arial", 18),
+                                  command=lambda: self.mover(self.paso_doble))
+            boton.grid(row=0, column=columna + 2, padx=6)
+            self.flechas_arriba.append(boton)
+        texto_paso = f"Cada flecha: {dinero(self.paso)}"
+        if self.paso_doble:
+            texto_paso += f" (dobles: {dinero(self.paso_doble)})"
+        ctk.CTkLabel(self, text=f"{texto_paso} · mínimo: {dinero(self.minimo)}",
+                     text_color=COLOR_APAGADO).pack()
+        botones = ctk.CTkFrame(self, fg_color="transparent")
+        botones.pack(pady=14)
+        ctk.CTkButton(botones, text="Enviar contraoferta", width=170, fg_color=COLOR_VALIDO,
+                      command=self.enviar).grid(row=0, column=0, padx=6)
+        ctk.CTkButton(botones, text="Cancelar", width=110, fg_color="#8b2e2e", hover_color="#a33a3a",
+                      command=self.destroy).grid(row=0, column=1, padx=6)
+        self.dibujar()
+        self.after(150, self.lift)
+        self.after(250, self.hacer_modal)
+
+    def hacer_modal(self):
+        if self.winfo_exists():
+            self.grab_set()
+
+    def mover(self, cambio):
+        self.importe = max(self.minimo, min(self.tope, self.importe + cambio))
+        self.dibujar()
+
+    def dibujar(self):
+        self.etiqueta.configure(text=dinero(self.importe))
+        # Las flechas se apagan al llegar al mínimo (la oferta + un paso) o al máximo
+        for boton in self.flechas_abajo:
+            boton.configure(state="normal" if self.importe > self.minimo else "disabled")
+        for boton in self.flechas_arriba:
+            boton.configure(state="normal" if self.importe < self.tope else "disabled")
+
+    def enviar(self):
+        importe = self.importe
+        self.destroy()
+        self.al_enviar(importe)
 
 
 # ======================================================================

@@ -16,6 +16,7 @@ from ventana_partido import VentanaPartido
 COLOR_TARJETA = "#1b2547"
 COLOR_TARJETA_HOVER = "#263463"   # color de la tarjeta al pasar el ratón por encima
 COLOR_CABECERA = "#2a3a6e"
+COLOR_BOTON_OFERTAS = "#2f6b3c"
 
 
 def crear_tarjeta(padre, titulo, al_pulsar=None):
@@ -105,10 +106,17 @@ class App(ctk.CTk):
         self.boton = ctk.CTkButton(barra, text="Avanzar día ▶", height=45,
                                    font=("Arial", 16, "bold"), command=self.al_pulsar_boton)
         self.boton.grid(row=0, column=0, sticky="ew")
+        # El botón no cambia de color al pasar el ratón para que el punto rojo, que lleva
+        # el mismo color de fondo, siempre case con él y parezca no tener fondo.
         self.boton_ofertas = ctk.CTkButton(
             barra, text="Ofertas (0)", width=150, height=45, font=("Arial", 16, "bold"),
-            fg_color="#2f6b3c", hover_color="#3b8a4d", command=lambda: self.abrir(VentanaOfertas))
+            fg_color=COLOR_BOTON_OFERTAS, hover_color=COLOR_BOTON_OFERTAS,
+            command=lambda: self.abrir(VentanaOfertas))
         self.boton_ofertas.grid(row=0, column=1, padx=(10, 0))
+        # Punto rojo: sale en la esquina del botón cuando una oferta está a punto de caducar
+        self.punto_rojo = ctk.CTkLabel(barra, text="●", text_color="#ff2d2d", fg_color=COLOR_BOTON_OFERTAS,
+                                       font=("Arial", 14), width=16, height=20)
+        self.punto_rojo.bind("<Button-1>", lambda evento: self.abrir(VentanaOfertas))
         ctk.CTkButton(barra, text="Salir", width=110, height=45, font=("Arial", 16, "bold"),
                       fg_color="#8b2e2e", hover_color="#a33a3a",
                       command=self.salir).grid(row=0, column=2, padx=(10, 0))
@@ -207,6 +215,11 @@ class App(ctk.CTk):
                  f"(jornada {j.jornada_actual}/{len(j.calendario)}) · "
                  f"Objetivo: {j.texto_objetivo()}")
         self.boton_ofertas.configure(text=f"Ofertas ({len(j.ofertas_recibidas)})")
+        if j.oferta_a_punto_de_acabar():
+            self.punto_rojo.place(in_=self.boton_ofertas, relx=1.0, rely=0.0, anchor="ne", x=-8, y=5)
+            self.punto_rojo.lift()
+        else:
+            self.punto_rojo.place_forget()
         self.txt_partido.configure(text=self.texto_proximo_partido())
         self.txt_equipo.configure(text=self.texto_mi_equipo())
         self.txt_mercado.configure(text=self.texto_mercado())
@@ -255,6 +268,7 @@ class App(ctk.CTk):
         mercado = self.juego.mercado
         texto = (f"Presupuesto: {equipo.presupuesto:,}€\n"
                  f"Plantilla: {len(equipo.plantilla)}/{MAX_PLANTILLA}\n"
+                 f"{self.juego.texto_ventana_mercado()}\n"
                  f"Jugadores en el mercado: {len(mercado)}")
         if mercado:
             mejor = max(mercado, key=lambda j: j.nivel)
