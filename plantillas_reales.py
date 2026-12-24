@@ -507,7 +507,7 @@ CLUBES_LALIGA = {
             ("D. Lorenzo", "MED", 2002, 66),
             ("C. Dotor", "MED", 1998, 66),
             ("H. Abaida", "DEL", 2002, 70),
-            ("Chupe", "DEL", 1999, 67),
+            ("Chupe", "DEL", 1999     67),
             ("E. Jauregi", "DEL", 1997, 66),
             ("A. Niño", "DEL", 2002, 66),
             ("J. Cruz", "DEL", 2001, 68),
